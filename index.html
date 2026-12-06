@@ -92,6 +92,8 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid 
 .stepper input { width: 4.2rem; height: 42px; border: 0; border-inline: 1.5px solid var(--line); text-align: center; font: 600 1.1rem var(--f-mono); background: var(--surface); color: var(--ink); -moz-appearance: textfield; }
 .stepper input::-webkit-inner-spin-button, .stepper input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .quiz .acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.quiz .qhist summary { cursor: pointer; padding: 4px 0; }
+.quiz .qhist .row { margin-top: 8px; }
 
 /* ---------- test ---------- */
 .top { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--paper); padding-block: 10px 8px; border-bottom: 1.5px solid var(--line); display: grid; gap: 8px; }
@@ -203,10 +205,35 @@ function save(k, v) { mem[k] = v; try { localStorage.setItem(k, JSON.stringify(v
 let prefs = load('kg:prefs', { who: 'Player 1', people: ['Player 1'], level: 'Ecolier', mode: 'test' });
 const pkey = () => 'kg:p:' + prefs.who;
 let prog = load(pkey(), {});
-function setWho(name) { prefs.who = name; if (!prefs.people.includes(name)) prefs.people.push(name); save('kg:prefs', prefs); prog = load(pkey(), {}); }
+function setWho(name) { prefs.who = name; if (!prefs.people.includes(name)) prefs.people.push(name); save('kg:prefs', prefs); prog = load(pkey(), {}); initProg(); }
 function rec(tid) { return prog[tid] || (prog[tid] = { ans: {}, done: false, elapsed: 0, mode: prefs.mode }); }
 function saveProg() { save(pkey(), prog); }
 function notesKey(tid) { return 'kg:n:' + prefs.who + ':' + tid; }
+
+// ---------- quiz memory ----------
+// prog.solved = { 'testId:qIndex': 'YYYY-MM-DD' }: questions this kid got right in a quiz; new quizzes skip them.
+// prog.qhist = [quiz, ...] newest first: every earlier quiz with its answers, kept for review.
+const today = () => new Date().toISOString().slice(0, 10);
+function solvedMap() { return prog.solved || (prog.solved = {}); }
+function markSolved(def) {
+  const m = solvedMap();
+  def.items.forEach(([tid, i], k) => {
+    const a = def.ans[k], t = BY_ID[tid];
+    if (t && t.q[i] && a && a !== 'skip' && t.q[i].a.includes(a) && !m[tid + ':' + i]) m[tid + ':' + i] = today();
+  });
+}
+function archiveQuiz() {
+  const q = prog.quiz;
+  if (!q || !Object.values(q.ans).some(a => a && a !== 'skip')) return;
+  markSolved(q);
+  const id = 'qh' + Date.now();
+  (prog.qhist || (prog.qhist = [])).unshift(Object.assign({}, q, { id, date: q.date || today() }));
+  save(notesKey(id), load(notesKey('quiz'), {}));
+}
+// quizzes answered before this feature existed still count
+function initProg() { if (prog.quiz) markSolved(prog.quiz); (prog.qhist || []).forEach(markSolved); saveProg(); }
+initProg();
+function fmtDay(d) { return new Date(d + 'T12:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); }
 
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
@@ -273,36 +300,45 @@ function home() {
 }
 
 // ---------- random quiz: n questions drawn from every paper of one level, optionally one point value ----------
-function quizPool(lv, pts) {
-  const pool = [];
-  TESTS.forEach(t => { if (t.level === lv) t.q.forEach((q, i) => { if (pts === 'any' || q.pts === +pts) pool.push([t.id, i]); }); });
+// questions already answered right in an earlier quiz are left out unless withSolved
+function quizPool(lv, pts, withSolved) {
+  const pool = [], m = solvedMap();
+  TESTS.forEach(t => { if (t.level === lv) t.q.forEach((q, i) => { if ((pts === 'any' || q.pts === +pts) && (withSolved || !m[t.id + ':' + i])) pool.push([t.id, i]); }); });
   return pool;
 }
 function quizTest(def) {
   return { id: 'quiz', level: def.level, year: 'Random quiz', quiz: true,
     q: def.items.map(([tid, i]) => { const t = BY_ID[tid]; return Object.assign({}, t.q[i], { tid, tw: t.w, ty: t.year, qn: i + 1 }); }) };
 }
+function quizLabel(def) {
+  const t = quizTest(def), done = Object.values(def.ans).filter(a => a && a !== 'skip').length;
+  return def.done ? `${score(t, def).right}/${t.q.length} right` : `${done} of ${t.q.length} answered`;
+}
 function quizBox(lv) {
   const pts = prefs.qpts || 'any', max = quizPool(lv, pts).length;
-  const n = Math.min(Math.max(1, prefs.qn || 10), max);
+  const n = Math.min(Math.max(1, prefs.qn || 10), Math.max(1, max));
   const cur = prog.quiz && prog.quiz.level === lv ? prog.quiz : null;
+  const m = solvedMap(), solvedN = quizPool(lv, 'any', true).filter(([t, i]) => m[t + ':' + i]).length;
+  const hist = (prog.qhist || []).filter(h => h.level === lv);
   let resume = '';
-  if (cur) {
-    const t = quizTest(cur), done = Object.values(cur.ans).filter(a => a !== 'skip').length;
-    resume = cur.done ? `<button class="btn" id="qresume">Last quiz: ${score(t, cur).right}/${t.q.length} right · review</button>`
-      : `<button class="btn" id="qresume">Continue quiz · ${done} of ${t.q.length} answered</button>`;
-  }
+  if (cur) resume = cur.done ? `<button class="btn" id="qresume">Last quiz: ${quizLabel(cur)} · review</button>`
+    : `<button class="btn" id="qresume">Continue quiz · ${quizLabel(cur)}</button>`;
+  const past = hist.length ? `<details class="qhist"><summary><span class="label">Earlier quizzes (${hist.length})</span></summary>
+      <div class="row">${hist.map(h => `<button class="btn" data-qh="${h.id}">${fmtDay(h.date)} · ${quizLabel(h)}</button>`).join('')}</div></details>` : '';
+  const solvedRow = solvedN ? `<div class="row"><span class="src">${solvedN} question${solvedN > 1 ? 's' : ''} answered right in earlier quizzes ${solvedN > 1 ? 'are' : 'is'} left out of new quizzes.</span>
+      <button class="btn" id="qunsolve">Put them back</button></div>` : '';
   return `<section class="quiz" aria-label="Random quiz">
     <div><span class="label">Random quiz · ${lvName(lv)}</span><h3>Mix questions from every ${lvName(lv)} paper</h3></div>
     <div class="row"><span class="label">Questions</span>
       <span class="stepper"><button id="qminus" aria-label="Fewer">−</button><input id="qn" type="number" inputmode="numeric" min="1" max="${max}" value="${n}" aria-label="Number of questions"><button id="qplus" aria-label="More">+</button></span>
-      <span class="src">1 to ${max}</span></div>
+      <span class="src">${max ? `1 to ${max}` : 'every question here is solved'}</span></div>
     <div class="row" role="group" aria-label="Point level"><span class="label">Points</span>
       ${[['any', 'Any (random)'], ['3', '3 · easier'], ['4', '4 · medium'], ['5', '5 · harder']].map(([v, l]) => `<button class="chip" data-qpts="${v}" aria-pressed="${pts === v}">${l}</button>`).join('')}</div>
     <div class="row" role="group" aria-label="When to show answers"><span class="label">Answers</span>
       <button class="chip" data-mode="practice" aria-pressed="${prefs.mode === 'practice'}">After each question</button>
       <button class="chip" data-mode="test" aria-pressed="${prefs.mode === 'test'}">At the end</button></div>
-    <div class="acts"><button class="btn primary" id="qgo">Start ${n}-question quiz</button>${resume}</div>
+    <div class="acts"><button class="btn primary" id="qgo" ${max ? '' : 'disabled'}>Start ${n}-question quiz</button>${resume}</div>
+    ${solvedRow}${past}
   </section>`;
 }
 function wireQuiz(lv) {
@@ -315,15 +351,24 @@ function wireQuiz(lv) {
   app.querySelectorAll('[data-qpts]').forEach(b => b.onclick = () => { prefs.qpts = b.dataset.qpts; save('kg:prefs', prefs); home(); });
   go.onclick = () => {
     set(inp.value);
+    archiveQuiz();
     const pool = quizPool(lv, prefs.qpts || 'any');
+    if (!pool.length) { home(); return; }
     for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
     // easiest first, like a real paper; random order within each point value
     const items = pool.slice(0, prefs.qn).sort((a, b) => BY_ID[a[0]].q[a[1]].pts - BY_ID[b[0]].q[b[1]].pts);
-    prog.quiz = { level: lv, items, ans: {}, done: false, elapsed: 0, mode: prefs.mode };
+    prog.quiz = { level: lv, items, ans: {}, done: false, elapsed: 0, mode: prefs.mode, date: today() };
     save(notesKey('quiz'), {}); saveProg();
     openTest('quiz', 0);
   };
   const rs = app.querySelector('#qresume'); if (rs) rs.onclick = () => openTest('quiz');
+  app.querySelectorAll('[data-qh]').forEach(b => b.onclick = () => openTest(b.dataset.qh));
+  const un = app.querySelector('#qunsolve');
+  if (un) un.onclick = () => {
+    if (!un.dataset.arm) { un.dataset.arm = 1; un.textContent = `Tap again: ${lvName(lv)} solved questions come back`; return; }
+    const m = solvedMap(); Object.keys(m).forEach(k => { const t = BY_ID[k.split(':')[0]]; if (t && t.level === lv) delete m[k]; });
+    saveProg(); home();
+  };
 }
 
 // ---------- timer ----------
@@ -351,7 +396,10 @@ let drawOn = window.matchMedia('(min-width: 700px)').matches, tool = 'pen', inkI
 let notes = {};
 
 function openTest(tid, startAt) {
-  T = tid === 'quiz' ? quizTest(prog.quiz) : BY_ID[tid]; R = rec(tid); review = R.done;
+  const hist = tid.startsWith('qh') ? (prog.qhist || []).find(h => h.id === tid) : null;
+  if (tid.startsWith('qh') && !hist) return home();
+  T = tid === 'quiz' ? quizTest(prog.quiz) : hist ? Object.assign(quizTest(hist), { id: tid, year: 'Quiz · ' + fmtDay(hist.date) }) : BY_ID[tid];
+  R = hist || rec(tid); review = R.done;
   if (!R.done) R.mode = prefs.mode;
   notes = load(notesKey(tid), {});
   qi = startAt != null ? startAt : firstOpen();
@@ -515,7 +563,7 @@ function paintSubmit() {
   on('submit', () => { confirming = true; paintSubmit(); });
   on('cancel', () => { confirming = false; paintSubmit(); });
   on('yes', () => {
-    R.ans[qi] = pending; saveProg();
+    R.ans[qi] = pending; if (T.quiz) markSolved(R); saveProg();
     renderQ();
     if (R.mode === 'practice') return;
     const from = qi;
@@ -677,7 +725,9 @@ function results() {
   const rt = app.querySelector('#retake');
   rt.onclick = () => {
     if (!rt.dataset.arm) { rt.dataset.arm = 1; rt.textContent = 'Tap again: clears answers (notes stay)'; return; }
-    prog[T.id] = Object.assign(T.quiz ? { level: R.level, items: R.items } : {}, { ans: {}, done: false, elapsed: 0, mode: prefs.mode }); saveProg(); openTest(T.id, 0);
+    const fresh = { ans: {}, hints: {}, done: false, elapsed: 0, mode: prefs.mode };
+    if (T.quiz) Object.assign(R, fresh); else prog[T.id] = fresh;
+    saveProg(); openTest(T.id, 0);
   };
   window.scrollTo(0, 0);
 }
