@@ -50,6 +50,7 @@ body {
   padding-inline: 16px; padding-block: 0 40px;
 }
 .wrap { max-width: 860px; margin: 0 auto; }
+.wrap.wide { max-width: 1180px; }
 h1, h2, h3 { font-family: var(--f-display); text-wrap: balance; margin: 0; letter-spacing: -.01em; }
 button { font: inherit; color: inherit; cursor: pointer; }
 button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
@@ -251,7 +252,7 @@ function score(t, r) {
 
 // ---------- home ----------
 function home() {
-  stopTimer();
+  stopTimer(); app.classList.remove('wide');
   const lv = prefs.level;
   const tests = TESTS.filter(t => t.level === lv).sort((a, b) => b.year - a.year);
   app.innerHTML = `
@@ -412,7 +413,7 @@ function lvName(l) { return l === 'Ecolier' ? 'Écolier' : l; }
 function feedbackShown(i) { return review || (R.mode === 'practice' && R.ans[i] && R.ans[i] !== 'skip'); }
 
 function renderQ() {
-  pending = null; confirming = false;
+  pending = null; confirming = false; app.classList.add('wide');
   const q = T.q[qi], n = T.q.length, given = R.ans[qi];
   const locked = !!given && given !== 'skip' || review;
   app.innerHTML = `
@@ -592,23 +593,53 @@ let qW = 0, qH = 0, sH = 0;
 async function drawQuestion() {
   const q = T.q[qi], sheet = app.querySelector('#sheet'), qc = app.querySelector('#qc'), scratch = app.querySelector('#scratch');
   const cw = sheet.clientWidth, dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-  qW = cw; qH = Math.round(cw * (q.src ? q.sh / q.sw : q.h / (q.tw || T.w))); sH = Math.max(240, Math.round(qH * 0.7));
-  qc.style.height = qH + 'px'; qc.width = Math.round(cw * dpr); qc.height = Math.round(qH * dpr);
-  scratch.style.height = sH + 'px';
-  sizeInk();
-  const ctx = qc.getContext('2d');
-  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, qc.width, qc.height);
+  const size = (w, h) => {
+    qW = cw; qH = Math.round(cw * h / w); sH = Math.max(220, Math.round(qH * 0.5));
+    qc.style.height = qH + 'px'; qc.width = Math.round(cw * dpr); qc.height = Math.round(qH * dpr);
+    scratch.style.height = sH + 'px';
+    sizeInk();
+  };
+  // a few questions share a page band with a neighbour and are hand-cropped into their own file
+  const box = q.src ? [0, 0, q.sw, q.sh] : [0, q.y, q.tw || T.w, q.h];
+  if (qc.dataset.q !== String(qi)) size(box[2], box[3]);
   try {
-    // a few questions share a page band with a neighbour and are hand-cropped into their own file
     const im = q.src ? await single(q.src) : await chunk(q.tid || T.id, q.s);
     if (app.querySelector('#qc') !== qc) return;
+    // cut away the paper's white margins so the question fills the width
+    const [sx, sy, sw, sh] = trimBox((q.src || (q.tid || T.id) + '_' + q.s + '_' + q.y), im, box);
+    size(sw, sh); qc.dataset.q = String(qi);
+    const ctx = qc.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, qc.width, qc.height);
     ctx.imageSmoothingQuality = 'high';
-    if (q.src) ctx.drawImage(im, 0, 0, qc.width, qc.height);
-    else ctx.drawImage(im, 0, q.y, q.tw || T.w, q.h, 0, 0, qc.width, qc.height);
+    ctx.drawImage(im, sx, sy, sw, sh, 0, 0, qc.width, qc.height);
   } catch (e) {
+    const ctx = qc.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, qc.width, qc.height);
     ctx.fillStyle = '#5b687d'; ctx.font = `${16 * dpr}px sans-serif`;
     ctx.fillText('Picture did not load. Use the original page link below.', 12 * dpr, 30 * dpr);
   }
+}
+const trimCache = {};
+function trimBox(key, im, [bx, by, bw, bh]) {
+  if (trimCache[key]) return trimCache[key];
+  let out = [bx, by, bw, bh];
+  try {
+    const c = document.createElement('canvas'); c.width = bw; c.height = bh;
+    const x = c.getContext('2d', { willReadFrequently: true });
+    x.drawImage(im, bx, by, bw, bh, 0, 0, bw, bh);
+    const d = x.getImageData(0, 0, bw, bh).data;
+    let l = bw, r = -1, t = bh, b = -1;
+    for (let yy = 0; yy < bh; yy += 2) for (let xx = 0; xx < bw; xx += 2) {
+      const k = (yy * bw + xx) * 4;
+      if (d[k] < 215 || d[k + 1] < 215 || d[k + 2] < 215) { if (xx < l) l = xx; if (xx > r) r = xx; if (yy < t) t = yy; if (yy > b) b = yy; }
+    }
+    if (r > l && b > t) {
+      const pad = Math.round(bw * 0.012);
+      l = Math.max(0, l - pad); r = Math.min(bw, r + pad + 2); t = Math.max(0, t - pad); b = Math.min(bh, b + pad + 2);
+      out = [bx + l, by + t, r - l, b - t];
+    }
+  } catch (e) {}
+  return trimCache[key] = out;
 }
 function sizeInk() {
   const ink = app.querySelector('#ink'); if (!ink) return;
@@ -700,7 +731,7 @@ function skillsReport() {
   <p class="src"><b>Competition tip:</b> a wrong answer costs a quarter of the question's points and a blank costs nothing. If you can cross out at least one answer, guessing among the rest helps your score on average. If you can't rule anything out, leave it blank and move on.</p>`;
 }
 function results() {
-  stopTimer(); review = true;
+  stopTimer(); review = true; app.classList.remove('wide');
   const s = score(T, R);
   app.innerHTML = `
   <div class="top"><div class="toprow"><button class="btn" id="back" aria-label="Back to all papers">←</button><h2>${lvName(T.level)} ${T.year} · Results for ${esc(prefs.who)}</h2></div></div>
