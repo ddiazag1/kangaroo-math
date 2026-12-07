@@ -108,8 +108,25 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid 
 .dot.cur { outline: 3px solid var(--accent); outline-offset: 1px; }
 .dot.ok { background: var(--good); border-color: var(--good); color: #fff; }
 .dot.no { background: var(--bad); border-color: var(--bad); color: #fff; }
-.tools { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-block: 12px 8px; }
-.tool { border: 1.5px solid var(--line); background: var(--surface); border-radius: 8px; min-width: 42px; height: 42px; padding: 0 .6rem; font-weight: 700; display: inline-flex; align-items: center; gap: 6px; }
+.tools { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; flex: 0 0 auto; }
+.tool { border: 1.5px solid var(--line); background: var(--surface); border-radius: 8px; min-width: 36px; height: 36px; padding: 0 .45rem; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+/* compact question header: two short rows instead of four */
+.top { padding-block: 6px 6px; gap: 6px; grid-template-columns: minmax(0, 1fr); }
+.top > * { min-width: 0; }
+.top .toprow { gap: 8px; flex-wrap: nowrap; }
+.top .toprow + .toprow { flex-wrap: wrap; }
+.top .strip { flex: 1 1 220px; min-width: 0; }
+.top .dot { width: 30px; height: 30px; font-size: .8rem; }
+.top h2 { font-size: 1.05rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.btn.sm { padding: .3rem .7rem; }
+.chip.sm { padding: .2rem .6rem; font-size: .8rem; white-space: nowrap; }
+/* while writing is on, a strip beside the sheet scrolls the page */
+.sheetrow { display: grid; grid-template-columns: 1fr; gap: 6px; margin-top: 8px; }
+.sheetrow .gutter { display: none; }
+.sheetrow.drawing { grid-template-columns: 1fr 44px; }
+.sheetrow.drawing .gutter { display: block; touch-action: pan-y; border-radius: var(--r); border: 1.5px dashed var(--line);
+  background: repeating-linear-gradient(180deg, transparent 0 14px, var(--grid) 14px 16px), var(--surface); }
+.gutter span { position: sticky; top: 45vh; display: block; text-align: center; font: 700 .62rem/1.3 var(--f-body); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
 .tool[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
 .swatch { width: 18px; height: 18px; border-radius: 50%; display: inline-block; border: 2px solid var(--surface); box-shadow: 0 0 0 1.5px var(--line); }
 .tool.sw[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: inset 0 0 0 2px var(--accent); }
@@ -162,7 +179,12 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid 
 .rev.sk { border-style: dashed; }
 @media (max-width: 520px) {
   .ch { height: 54px; font-size: 1.3rem; }
-  .tool { min-width: 40px; height: 40px; }
+  .tool { min-width: 38px; height: 38px; padding: 0 .3rem; }
+  .top .toprow { flex-wrap: wrap; }
+  .top .tools { flex: 1 1 100%; flex-wrap: nowrap; justify-content: space-between; }
+  .top .tools .tool { flex: 1 1 0; min-width: 0; }
+  .top .tools #drawtg { flex-grow: 2; white-space: nowrap; }
+  .sheetrow.drawing { grid-template-columns: 1fr 34px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
@@ -419,31 +441,35 @@ function renderQ() {
   app.innerHTML = `
   <div class="top">
     <div class="toprow">
-      <button class="btn" id="back" aria-label="Back to all papers">←</button>
-      <h2>${lvName(T.level)} ${T.year} · Question <span class="mono">${qi + 1}</span> of ${n}</h2>
-      <span class="pts">${q.pts} points</span>
-      ${review ? '<span class="label">Review</span>' : `<span class="mono" id="clock" aria-label="Time spent">${fmt(R.elapsed)}</span>`}
+      <button class="btn sm" id="back" aria-label="Back to all papers">←</button>
+      <h2>${lvName(T.level)} ${T.year} · <span class="mono">${qi + 1}</span>/${n}</h2>
+      <span class="pts">${q.pts} pts</span>
+      ${review ? '<span class="label">Review</span>' : `<button class="chip sm" id="showans" aria-pressed="${R.mode === 'practice'}" title="When to show if an answer is right">${R.mode === 'practice' ? 'Answers: after each' : 'Answers: at end'}</button>
+      <span class="mono" id="clock" aria-label="Time spent">${fmt(R.elapsed)}</span>`}
     </div>
-    ${review ? '' : `<div class="toprow"><span class="label">Answers</span>
-      <button class="chip" id="showans" aria-pressed="${R.mode === 'practice'}">${R.mode === 'practice' ? 'Shown after each question' : 'Hidden until the end'}</button></div>`}
-    <div class="strip" id="strip">${T.q.map((qq, i) => {
-      const a = R.ans[i]; let c = 'dot';
-      if (a === 'skip') c += ' skip'; else if (a) c += feedbackShown(i) ? (qq.a.includes(a) ? ' ok' : ' no') : ' ans';
-      if (i === qi) c += ' cur';
-      return `<button class="${c}" data-go="${i}" aria-label="Question ${i + 1}">${i + 1}</button>`;
-    }).join('')}</div>
+    <div class="toprow">
+      <div class="strip" id="strip">${T.q.map((qq, i) => {
+        const a = R.ans[i]; let c = 'dot';
+        if (a === 'skip') c += ' skip'; else if (a) c += feedbackShown(i) ? (qq.a.includes(a) ? ' ok' : ' no') : ' ans';
+        if (i === qi) c += ' cur';
+        return `<button class="${c}" data-go="${i}" aria-label="Question ${i + 1}">${i + 1}</button>`;
+      }).join('')}</div>
+      <div class="tools" role="toolbar" aria-label="Notes">
+        <button class="tool" id="drawtg" aria-pressed="${drawOn}">${drawOn ? '✎ On' : '✎ Write'}</button>
+        ${INKS.map(([c, nm], i) => `<button class="tool sw" data-ink="${i}" aria-pressed="${tool === 'pen' && inkIdx === i}" aria-label="${nm} pen"><span class="swatch" style="background:${c}"></span></button>`).join('')}
+        <button class="tool" id="eraser" aria-pressed="${tool === 'eraser'}" aria-label="Eraser" title="Eraser">⌫</button>
+        <button class="tool" id="undo" aria-label="Undo" title="Undo">↶</button>
+        <button class="tool" id="clear" aria-label="Clear notes" title="Clear notes">✕</button>
+      </div>
+    </div>
   </div>
-  <div class="tools" role="toolbar" aria-label="Notes">
-    <button class="tool" id="drawtg" aria-pressed="${drawOn}">${drawOn ? '✎ Writing on' : '✎ Write'}</button>
-    ${INKS.map(([c, nm], i) => `<button class="tool sw" data-ink="${i}" aria-pressed="${tool === 'pen' && inkIdx === i}" aria-label="${nm} pen"><span class="swatch" style="background:${c}"></span></button>`).join('')}
-    <button class="tool" id="eraser" aria-pressed="${tool === 'eraser'}">Eraser</button>
-    <button class="tool" id="undo">Undo</button>
-    <button class="tool" id="clear">Clear notes</button>
-  </div>
-  <div class="sheet" id="sheet">
-    <canvas id="qc" aria-label="Question ${qi + 1}"></canvas>
-    <div class="scratch" id="scratch"><span>Scratch paper</span></div>
-    <canvas id="ink"></canvas>
+  <div class="sheetrow ${drawOn ? 'drawing' : ''}" id="sheetrow">
+    <div class="sheet" id="sheet">
+      <canvas id="qc" aria-label="Question ${qi + 1}"></canvas>
+      <div class="scratch" id="scratch"><span>Scratch paper</span></div>
+      <canvas id="ink"></canvas>
+    </div>
+    <div class="gutter" aria-hidden="true"><span>↕<br>scroll<br>here</span></div>
   </div>
   <div class="choices" role="group" aria-label="Answer choices">
     ${'ABCDE'.split('').map(L => `<button class="ch" data-ch="${L}" aria-pressed="false">${L}</button>`).join('')}
@@ -664,15 +690,15 @@ function redrawInk() {
 }
 function wireTools() {
   const ink = app.querySelector('#ink');
-  app.querySelector('#drawtg').onclick = () => { drawOn = !drawOn; const b = app.querySelector('#drawtg'); b.setAttribute('aria-pressed', drawOn); b.textContent = drawOn ? '✎ Writing on' : '✎ Write'; ink.classList.toggle('drawing', drawOn); };
+  app.querySelector('#drawtg').onclick = () => { drawOn = !drawOn; const b = app.querySelector('#drawtg'); b.setAttribute('aria-pressed', drawOn); b.textContent = drawOn ? '✎ On' : '✎ Write'; ink.classList.toggle('drawing', drawOn); app.querySelector('#sheetrow').classList.toggle('drawing', drawOn); drawQuestion(); };
   app.querySelectorAll('[data-ink]').forEach(b => b.onclick = () => { tool = 'pen'; inkIdx = +b.dataset.ink; if (!drawOn) app.querySelector('#drawtg').click(); paintTools(); });
   app.querySelector('#eraser').onclick = () => { tool = tool === 'eraser' ? 'pen' : 'eraser'; if (!drawOn) app.querySelector('#drawtg').click(); paintTools(); };
   app.querySelector('#undo').onclick = () => { strokes().pop(); saveNotes(); redrawInk(); };
   const clr = app.querySelector('#clear');
   clr.onclick = () => {
-    if (clr.dataset.arm) { notes[qi] = []; saveNotes(); redrawInk(); delete clr.dataset.arm; clr.textContent = 'Clear notes'; clr.classList.remove('danger'); return; }
+    if (clr.dataset.arm) { notes[qi] = []; saveNotes(); redrawInk(); delete clr.dataset.arm; clr.textContent = '✕'; clr.classList.remove('danger'); return; }
     clr.dataset.arm = '1'; clr.textContent = 'Tap again to clear'; clr.classList.add('danger');
-    setTimeout(() => { if (clr.isConnected && clr.dataset.arm) { delete clr.dataset.arm; clr.textContent = 'Clear notes'; clr.classList.remove('danger'); } }, 3000);
+    setTimeout(() => { if (clr.isConnected && clr.dataset.arm) { delete clr.dataset.arm; clr.textContent = '✕'; clr.classList.remove('danger'); } }, 3000);
   };
   let cur = null, penSeen = false;
   const pt = e => { const r = ink.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.width]; };
