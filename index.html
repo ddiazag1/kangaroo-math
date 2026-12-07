@@ -236,7 +236,7 @@ function notesKey(tid) { return 'kg:n:' + prefs.who + ':' + tid; }
 // ---------- quiz memory ----------
 // prog.solved = { 'testId:qIndex': 'YYYY-MM-DD' }: questions this kid got right in a quiz; new quizzes skip them.
 // prog.qhist = [quiz, ...] newest first: every earlier quiz with its answers, kept for review.
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 function solvedMap() { return prog.solved || (prog.solved = {}); }
 function markSolved(def) {
   const m = solvedMap();
@@ -433,6 +433,20 @@ function openTest(tid, startAt) {
 function firstOpen() { for (let i = 0; i < T.q.length; i++) if (!R.ans[i]) return i; return 0; }
 function lvName(l) { return l === 'Ecolier' ? 'Écolier' : l; }
 function feedbackShown(i) { return review || (R.mode === 'practice' && R.ans[i] && R.ans[i] !== 'skip'); }
+// "Hide the right answers" after a finished paper or quiz, so the missed ones can be tried again without peeking
+const keyHidden = () => review && !!prefs.hideKey;
+function hideKeyChip() { return `<button class="chip sm" id="hidekey" aria-pressed="${!!prefs.hideKey}">${prefs.hideKey ? 'Right answers hidden' : 'Hide right answers'}</button>`; }
+function wireHideKey(redraw) { const b = app.querySelector('#hidekey'); if (b) b.onclick = () => { prefs.hideKey = !prefs.hideKey; save('kg:prefs', prefs); redraw(); }; }
+// a new quiz made of the questions missed (wrong or blank) on the paper or quiz being reviewed
+function redoMissed() {
+  const items = [];
+  T.q.forEach((q, i) => { const a = R.ans[i]; if (!a || a === 'skip' || !q.a.includes(a)) items.push(q.tid ? [q.tid, q.qn - 1] : [T.id, i]); });
+  if (!items.length) return;
+  archiveQuiz();
+  prog.quiz = { level: T.level, items, ans: {}, done: false, elapsed: 0, mode: prefs.mode, date: today() };
+  save(notesKey('quiz'), {}); saveProg(); prefs.level = T.level; save('kg:prefs', prefs);
+  openTest('quiz', 0);
+}
 
 function renderQ() {
   pending = null; confirming = false; app.classList.add('wide');
@@ -444,7 +458,7 @@ function renderQ() {
       <button class="btn sm" id="back" aria-label="Back to all papers">←</button>
       <h2>${lvName(T.level)} ${T.year} · <span class="mono">${qi + 1}</span>/${n}</h2>
       <span class="pts">${q.pts} pts</span>
-      ${review ? '<span class="label">Review</span>' : `<button class="chip sm" id="showans" aria-pressed="${R.mode === 'practice'}" title="When to show if an answer is right">${R.mode === 'practice' ? 'Answers: after each' : 'Answers: at end'}</button>
+      ${review ? `<span class="label">Review</span>${hideKeyChip()}` : `<button class="chip sm" id="showans" aria-pressed="${R.mode === 'practice'}" title="When to show if an answer is right">${R.mode === 'practice' ? 'Answers: after each' : 'Answers: at end'}</button>
       <span class="mono" id="clock" aria-label="Time spent">${fmt(R.elapsed)}</span>`}
     </div>
     <div class="toprow">
@@ -504,6 +518,7 @@ function renderQ() {
     T = quizTest(R); qi = Math.min(qi, T.q.length - 1); renderQ();
   };
   app.querySelector('#back').onclick = () => { saveProg(); home(); };
+  wireHideKey(renderQ);
   app.querySelectorAll('[data-go]').forEach(b => b.onclick = () => { qi = +b.dataset.go; renderQ(); });
   app.querySelector('#prev').onclick = () => { qi--; renderQ(); };
   app.querySelector('#next').onclick = () => { qi++; renderQ(); };
@@ -538,8 +553,8 @@ function paintHints() {
 function paintSolve() {
   const sv = app.querySelector('#sv'); if (!sv) return;
   const q = T.q[qi], given = R.ans[qi];
-  if (!feedbackShown(qi)) { sv.className = ''; sv.innerHTML = ''; return; }
   const ok = given && given !== 'skip' && q.a.includes(given);
+  if (!feedbackShown(qi) || (keyHidden() && !ok)) { sv.className = ''; sv.innerHTML = ''; return; }
   const key = (q.tid || T.id) + ':' + (q.qn || qi + 1);
   if (ok && !solveOpen.has(key)) {
     sv.className = 'subnav';
@@ -560,7 +575,8 @@ function paintChoices() {
   app.querySelectorAll('[data-ch]').forEach(b => {
     const L = b.dataset.ch; b.className = 'ch'; b.disabled = locked;
     b.setAttribute('aria-pressed', String(L === (locked ? given : pending)));
-    if (show) { if (q.a.includes(L)) b.classList.add('right'); else if (L === given) b.classList.add('wrong'); }
+    if (show && keyHidden()) { if (L === given) b.classList.add(q.a.includes(L) ? 'right' : 'wrong'); }
+    else if (show) { if (q.a.includes(L)) b.classList.add('right'); else if (L === given) b.classList.add('wrong'); }
   });
 }
 
@@ -571,7 +587,12 @@ function paintSubmit() {
   let html;
   if (review || (given && given !== 'skip')) {
     let msg;
-    if (feedbackShown(qi)) {
+    if (feedbackShown(qi) && keyHidden()) {
+      const ok = given && given !== 'skip' && q.a.includes(given);
+      msg = given && given !== 'skip'
+        ? `<span class="verdict ${ok ? 'ok' : 'no'}">${ok ? 'Correct!' : 'Not this time.'}</span> You answered <b>${given}</b>.${ok ? '' : ' The right answer is hidden so you can try again.'}`
+        : 'Skipped. The right answer is hidden so you can try again.';
+    } else if (feedbackShown(qi)) {
       const ok = given && given !== 'skip' && q.a.includes(given);
       msg = given && given !== 'skip'
         ? `<span class="verdict ${ok ? 'ok' : 'no'}">${ok ? 'Correct!' : 'Not this time.'}</span> You answered <b>${given}</b>. The answer is <b>${q.a.split('').join(' or ')}</b>.`
@@ -769,14 +790,16 @@ function results() {
   </section>
   <p class="src">Kangaroo scoring: you start with ${T.q.length} points, gain 3, 4 or 5 per correct answer, lose a quarter of the question's value for a wrong answer, and blanks count 0.</p>
   ${skillsReport()}
-  ${T.quiz ? '<div class="subnav"><button class="btn primary" id="newquiz">New random quiz</button></div>' : ''}
-  <h3 style="margin-block:14px 8px">Tap a question to look at it again</h3>
+  <div class="subnav">${s.right < T.q.length ? `<button class="btn primary" id="redo">Try the ${T.q.length - s.right} missed question${T.q.length - s.right > 1 ? 's' : ''} again</button>` : ''}${T.quiz ? `<button class="btn ${s.right < T.q.length ? '' : 'primary'}" id="newquiz">New random quiz</button>` : ''}</div>
+  <div class="toprow" style="margin-block:14px 8px"><h3 style="flex:1">Tap a question to look at it again</h3>${hideKeyChip()}</div>
   <div class="revgrid">${T.q.map((q, i) => {
     const a = R.ans[i]; const k = !a || a === 'skip' ? 'sk' : q.a.includes(a) ? 'ok' : 'no';
-    return `<button class="rev ${k}" data-rev="${i}"><b>${i + 1}</b> · ${k === 'sk' ? 'blank' : a} ${k === 'no' ? '→ ' + q.a : ''}</button>`;
+    return `<button class="rev ${k}" data-rev="${i}"><b>${i + 1}</b> · ${k === 'sk' ? 'blank' : a} ${k === 'no' && !prefs.hideKey ? '→ ' + q.a : ''}</button>`;
   }).join('')}</div>
   <div class="subnav" style="margin-top:20px"><button class="btn" id="home2">All papers</button><button class="btn danger" id="retake">Retake this paper</button></div>`;
   app.querySelector('#back').onclick = home; app.querySelector('#home2').onclick = home;
+  wireHideKey(results);
+  const rd = app.querySelector('#redo'); if (rd) rd.onclick = redoMissed;
   const nq = app.querySelector('#newquiz'); if (nq) nq.onclick = () => { prefs.level = T.level; save('kg:prefs', prefs); home(); app.querySelector('#qgo').click(); };
   app.querySelectorAll('[data-rev]').forEach(b => b.onclick = () => { qi = +b.dataset.rev; review = true; renderQ(); });
   const rt = app.querySelector('#retake');
