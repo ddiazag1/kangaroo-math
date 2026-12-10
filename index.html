@@ -223,7 +223,9 @@ const app = document.getElementById('app');
 // ---------- storage (best effort) ----------
 const mem = {};
 function load(k, d) { try { const v = localStorage.getItem(k); if (v != null) return JSON.parse(v); } catch (e) {} return k in mem ? mem[k] : d; }
-function save(k, v) { mem[k] = v; try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+let storageOK = true;
+try { localStorage.setItem('kg:t', '1'); localStorage.removeItem('kg:t'); } catch (e) { storageOK = false; }
+function save(k, v) { mem[k] = v; try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { storageOK = false; } }
 
 let prefs = load('kg:prefs', { who: 'Player 1', people: ['Player 1'], level: 'Ecolier', mode: 'test' });
 const pkey = () => 'kg:p:' + prefs.who;
@@ -248,13 +250,12 @@ function markSolved(def) {
 function archiveQuiz() {
   const q = prog.quiz;
   if (!q || !Object.values(q.ans).some(a => a && a !== 'skip')) return;
-  markSolved(q);
   const id = 'qh' + Date.now();
   (prog.qhist || (prog.qhist = [])).unshift(Object.assign({}, q, { id, date: q.date || today() }));
   save(notesKey(id), load(notesKey('quiz'), {}));
 }
-// quizzes answered before this feature existed still count
-function initProg() { if (prog.quiz) markSolved(prog.quiz); (prog.qhist || []).forEach(markSolved); saveProg(); }
+// quizzes answered before this feature existed still count (once only, so "Put it back in" sticks)
+function initProg() { if (prog.solvedV) return; if (prog.quiz) markSolved(prog.quiz); (prog.qhist || []).forEach(markSolved); prog.solvedV = 1; saveProg(); }
 initProg();
 function fmtDay(d) { return new Date(d + 'T12:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); }
 
@@ -274,7 +275,7 @@ function score(t, r) {
 
 // ---------- home ----------
 function home() {
-  stopTimer(); app.classList.remove('wide');
+  stopTimer(); app.classList.remove('wide'); setHash('');
   const lv = prefs.level;
   const tests = TESTS.filter(t => t.level === lv).sort((a, b) => b.year - a.year);
   app.innerHTML = `
@@ -283,6 +284,7 @@ function home() {
     <h1>Kangaroo <span>practice</span></h1>
     <p>One question at a time. Pick an answer, then confirm it at the bottom. Write on the question and the scratch paper with a finger or pencil.</p>
   </header>
+  ${storageOK ? '' : `<p class="msg" style="border:1.5px solid var(--bad);border-radius:var(--r);padding:10px 12px;margin-top:12px"><b>This browser isn't saving progress.</b> Quizzes will be lost on refresh. It's usually private browsing or a link opened inside another app. Open the site in Chrome or Safari directly.</p>`}
   <div class="who" role="group" aria-label="Who is practising">
     <span class="label">Who's practising</span>
     ${prefs.people.map(p => `<button class="chip" data-who="${esc(p)}" aria-pressed="${p === prefs.who}">${esc(p)}</button>`).join('')}
@@ -434,9 +436,12 @@ function firstOpen() { for (let i = 0; i < T.q.length; i++) if (!R.ans[i]) retur
 function lvName(l) { return l === 'Ecolier' ? 'Écolier' : l; }
 function feedbackShown(i) { return review || (R.mode === 'practice' && R.ans[i] && R.ans[i] !== 'skip'); }
 // "Hide the right answers" after a finished paper or quiz, so the missed ones can be tried again without peeking
-const keyHidden = () => review && !!prefs.hideKey;
-function hideKeyChip() { return `<button class="chip sm" id="hidekey" aria-pressed="${!!prefs.hideKey}">${prefs.hideKey ? 'Right answers hidden' : 'Hide right answers'}</button>`; }
-function wireHideKey(redraw) { const b = app.querySelector('#hidekey'); if (b) b.onclick = () => { prefs.hideKey = !prefs.hideKey; save('kg:prefs', prefs); redraw(); }; }
+// applies everywhere: practice feedback, review and results; the kid still sees right/wrong for their own pick
+const keyHidden = () => !!prefs.hideKey;
+function hideKeyChip(id) { return `<button class="chip sm" id="${id || 'hidekey'}" aria-pressed="${!!prefs.hideKey}" title="Show or hide the right letter">${prefs.hideKey ? '🙈 Right answers hidden' : '👁 Right answers shown'}</button>`; }
+// the key a question has in prog.solved (also used to leave a question out of future quizzes by hand)
+function poolKey(q, i) { return q.tid ? q.tid + ':' + (q.qn - 1) : T.id + ':' + i; }
+function wireHideKey(redraw) { app.querySelectorAll('#hidekey, #hidekey2').forEach(b => b.onclick = () => { prefs.hideKey = !prefs.hideKey; save('kg:prefs', prefs); redraw(); }); }
 // a new quiz made of the questions missed (wrong or blank) on the paper or quiz being reviewed
 function redoMissed() {
   const items = [];
@@ -448,8 +453,9 @@ function redoMissed() {
   openTest('quiz', 0);
 }
 
+function setHash(h) { try { history.replaceState(null, '', h ? '#' + h : location.pathname + location.search); } catch (e) {} }
 function renderQ() {
-  pending = null; confirming = false; app.classList.add('wide');
+  pending = null; confirming = false; app.classList.add('wide'); setHash(T.id + '-q' + (qi + 1));
   const q = T.q[qi], n = T.q.length, given = R.ans[qi];
   const locked = !!given && given !== 'skip' || review;
   app.innerHTML = `
@@ -459,7 +465,7 @@ function renderQ() {
       <h2>${lvName(T.level)} ${T.year} · <span class="mono">${qi + 1}</span>/${n}</h2>
       <span class="pts">${q.pts} pts</span>
       ${review ? `<span class="label">Review</span>${hideKeyChip()}` : `<button class="chip sm" id="showans" aria-pressed="${R.mode === 'practice'}" title="When to show if an answer is right">${R.mode === 'practice' ? 'Answers: after each' : 'Answers: at end'}</button>
-      <span class="mono" id="clock" aria-label="Time spent">${fmt(R.elapsed)}</span>`}
+      ${hideKeyChip()}<span class="mono" id="clock" aria-label="Time spent">${fmt(R.elapsed)}</span>`}
     </div>
     <div class="toprow">
       <div class="strip" id="strip">${T.q.map((qq, i) => {
@@ -496,7 +502,10 @@ function renderQ() {
     <span class="src">${q.tid ? `From the ${q.ty} paper, question ${q.qn}. ` : ''}Picture cut off? <a href="https://www.matematica.pt/en/docs/kangaroo/enunciados/${q.ty || T.year}/${q.tid || T.id}.pdf#page=${q.p}" target="_blank" rel="noopener">Open the original page ${q.p}</a></span>
     <button class="btn" id="next" ${qi === n - 1 ? 'disabled' : ''}>Next →</button>
   </div>
-  ${T.quiz && !locked ? `<div class="subnav" id="qedit"><button class="btn" id="qswap">↻ Swap for a different question</button>${n > 1 ? '<button class="btn danger" id="qdel">✕ Remove from quiz</button>' : ''}</div>` : ''}`;
+  ${T.quiz && !locked ? `<div class="subnav" id="qedit"><button class="btn" id="qswap">↻ Swap for a different question</button>${n > 1 ? '<button class="btn danger" id="qdel">✕ Remove from quiz</button>' : ''}</div>` : ''}
+  ${given && given !== 'skip' ? `<div class="subnav" id="pooledit">${solvedMap()[poolKey(q, qi)]
+    ? `<span class="src">Left out of future random quizzes.</span><button class="btn" id="poolback">Put it back in</button>`
+    : `<span class="src">Done with this one?</span><button class="btn" id="poolout">✕ Don't ask again in random quizzes</button>`}</div>` : ''}`;
   const sa = app.querySelector('#showans');
   if (sa) sa.onclick = () => { R.mode = R.mode === 'practice' ? 'test' : 'practice'; prefs.mode = R.mode; save('kg:prefs', prefs); saveProg(); renderQ(); };
   const sw = app.querySelector('#qswap');
@@ -519,6 +528,8 @@ function renderQ() {
   };
   app.querySelector('#back').onclick = () => { saveProg(); home(); };
   wireHideKey(renderQ);
+  const po = app.querySelector('#poolout'); if (po) po.onclick = () => { solvedMap()[poolKey(q, qi)] = today(); saveProg(); renderQ(); };
+  const pb = app.querySelector('#poolback'); if (pb) pb.onclick = () => { delete solvedMap()[poolKey(q, qi)]; saveProg(); renderQ(); };
   app.querySelectorAll('[data-go]').forEach(b => b.onclick = () => { qi = +b.dataset.go; renderQ(); });
   app.querySelector('#prev').onclick = () => { qi--; renderQ(); };
   app.querySelector('#next').onclick = () => { qi++; renderQ(); };
@@ -611,7 +622,9 @@ function paintSubmit() {
   on('submit', () => { confirming = true; paintSubmit(); });
   on('cancel', () => { confirming = false; paintSubmit(); });
   on('yes', () => {
-    R.ans[qi] = pending; if (T.quiz) markSolved(R); saveProg();
+    R.ans[qi] = pending;
+    if (T.quiz && q.a.includes(pending)) { const k = poolKey(q, qi); if (!solvedMap()[k]) solvedMap()[k] = today(); }
+    saveProg();
     renderQ();
     if (R.mode === 'practice') return;
     const from = qi;
@@ -778,7 +791,7 @@ function skillsReport() {
   <p class="src"><b>Competition tip:</b> a wrong answer costs a quarter of the question's points and a blank costs nothing. If you can cross out at least one answer, guessing among the rest helps your score on average. If you can't rule anything out, leave it blank and move on.</p>`;
 }
 function results() {
-  stopTimer(); review = true; app.classList.remove('wide');
+  stopTimer(); review = true; app.classList.remove('wide'); setHash(T.id + '-results');
   const s = score(T, R);
   app.innerHTML = `
   <div class="top"><div class="toprow"><button class="btn" id="back" aria-label="Back to all papers">←</button><h2>${lvName(T.level)} ${T.year} · Results for ${esc(prefs.who)}</h2></div></div>
@@ -812,10 +825,15 @@ function results() {
   window.scrollTo(0, 0);
 }
 
-// deep link from the study guide: #2016_Felix-q3 opens that paper at that question
-const deep = /^#(\d{4}_[A-Za-z]+)-q(\d+)$/.exec(location.hash || '');
-if (deep && BY_ID[deep[1]] && +deep[2] >= 1 && +deep[2] <= BY_ID[deep[1]].q.length) {
-  prefs.level = BY_ID[deep[1]].level; openTest(deep[1], +deep[2] - 1);
+// The address keeps the current screen (#2016_Felix-q3, #quiz-q2, #qh123-results) so a refresh comes back to it.
+// Deep links from the study guide use the same form.
+const deep = /^#(\d{4}_[A-Za-z]+|quiz|qh\d+)-(?:q(\d+)|(results))$/.exec(location.hash || '');
+const deepT = !deep ? null : deep[1] === 'quiz' ? (prog.quiz ? quizTest(prog.quiz) : null)
+  : deep[1].startsWith('qh') ? ((prog.qhist || []).find(h => h.id === deep[1]) ? quizTest((prog.qhist || []).find(h => h.id === deep[1])) : null)
+  : BY_ID[deep[1]] || null;
+if (deepT && (deep[3] || (+deep[2] >= 1 && +deep[2] <= deepT.q.length))) {
+  prefs.level = deepT.level; save('kg:prefs', prefs);
+  if (deep[3]) openTest(deep[1]); else openTest(deep[1], +deep[2] - 1);
 } else if (location.hash === '#sample') openTest('2024_Ecolier', 3); else home();
 })();
 </script>
